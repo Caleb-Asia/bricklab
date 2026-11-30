@@ -116,6 +116,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $userId !== null) {
                     echo json_encode(['liked' => $liked, 'count' => $newCount]);
                     exit;
                 }
+            } catch (InvalidArgumentException $exception) {
+                if (isset($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
+                    http_response_code(404);
+                    header('Content-Type: application/json');
+                    echo json_encode(['error' => 'Post unavailable.']);
+                    exit;
+                }
             } catch (PDOException $exception) {
                 error_log('BrickLab like toggle failed: ' . $exception->getMessage());
             }

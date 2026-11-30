@@ -30,6 +30,7 @@ $formValues = [
     'github_url' => '',
     'live_demo_url' => '',
     'is_public' => '0',
+    'is_showcased' => '0',
 ];
 
 function project_text_length(string $value): ?int
@@ -52,6 +53,7 @@ function fetch_owned_project(PDO $pdo, int $projectId, int $userId): array|false
             p.github_url,
             p.live_demo_url,
             p.is_public,
+            p.is_showcased,
             p.visibility,
             p.created_at,
             p.updated_at,
@@ -89,6 +91,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         if (!$isPublicValueValid) {
             $errors[] = 'Choose a valid project visibility.';
         }
+        $submittedIsShowcased = array_key_exists('is_showcased', $_POST)
+            ? $_POST['is_showcased']
+            : '0';
+        $isShowcasedValueValid = is_string($submittedIsShowcased)
+            && in_array($submittedIsShowcased, ['0', '1'], true);
+        if (!$isShowcasedValueValid) {
+            $errors[] = 'Choose a valid Build Wall selection.';
+        }
 
         $formValues = [
             'title' => trim(request_string($_POST['title'] ?? null)),
@@ -99,6 +109,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             'github_url' => trim(request_string($_POST['github_url'] ?? null)),
             'live_demo_url' => trim(request_string($_POST['live_demo_url'] ?? null)),
             'is_public' => $isPublicValueValid ? $submittedIsPublic : '0',
+            'is_showcased' => $submittedIsShowcased,
         ];
         $formVisibility = $formValues['is_public'] === '1' ? 'public' : 'private';
 
@@ -259,6 +270,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             github_url,
                             live_demo_url,
                             is_public,
+                            is_showcased,
                             visibility
                         )
                         VALUES (
@@ -271,6 +283,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             :github_url,
                             :live_demo_url,
                             :is_public,
+                            :is_showcased,
                             :visibility
                         )'
                     );
@@ -290,6 +303,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             ? null
                             : $formValues['live_demo_url'],
                         'is_public' => $formValues['is_public'],
+                        'is_showcased' => $formValues['is_showcased'],
                         'visibility' => $formVisibility,
                     ]);
 
@@ -325,6 +339,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                                 github_url = :github_url,
                                 live_demo_url = :live_demo_url,
                                 is_public = :is_public,
+                                is_showcased = :is_showcased,
                                 visibility = :visibility
                             WHERE id = :id AND user_id = :user_id'
                         );
@@ -343,6 +358,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                                 ? null
                                 : $formValues['live_demo_url'],
                             'is_public' => $formValues['is_public'],
+                            'is_showcased' => $formValues['is_showcased'],
                             'visibility' => $formVisibility,
                             'id' => $postedProjectId,
                             'user_id' => $userId,
@@ -504,6 +520,7 @@ if ($editId !== null) {
                     'is_public' => ($editProject['visibility'] ?? null) !== null
                         ? ($editProject['visibility'] === 'public' ? '1' : '0')
                         : ((int) ($editProject['is_public'] ?? 0) === 1 ? '1' : '0'),
+                    'is_showcased' => (int) ($editProject['is_showcased'] ?? 0) === 1 ? '1' : '0',
                 ];
             }
         }
@@ -760,6 +777,19 @@ require __DIR__ . '/includes/header.php';
                                 <span>
                                     <strong>Publish in Showcase</strong>
                                     <small>Anyone can view this build and its public project details.</small>
+                                </span>
+                            </label>
+                            <label class="project-public-toggle" for="project-is-showcased">
+                                <input
+                                    id="project-is-showcased"
+                                    name="is_showcased"
+                                    type="checkbox"
+                                    value="1"
+                                    <?= $formValues['is_showcased'] === '1' ? 'checked' : '' ?>
+                                >
+                                <span>
+                                    <strong>Add to my Build Wall</strong>
+                                    <small>Show this Build on your personal Build Wall when it is Public.</small>
                                 </span>
                             </label>
                         </div>

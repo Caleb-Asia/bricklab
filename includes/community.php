@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/visibility.php';
 
 /**
  * BrickLab Brand Vocabulary V1.0 Data Helpers
@@ -97,7 +98,21 @@ function community_fetch_feed(PDO $pdo, int $limit = 20, int $offset = 0, ?int $
 {
     $feedType = $feedType === 'everyone' ? 'everyone' : 'buildmates';
     $countParams = [];
-    $conditions = [];
+    $updateVisibility = $viewerUserId === null
+        ? 'post.project_id IS NULL'
+        : '(post.project_id IS NULL OR (project.user_id = post.user_id AND post.user_id = :viewer_update_owner AND ('
+            . project_is_public_sql('project') . ' OR ' . project_is_private_sql('project') . ')))';
+    $conditions = [
+        "((post.post_type IN ('update', 'learning') AND {$updateVisibility}) OR (post.post_type IN ('milestone', 'release') AND (post.project_id IS NULL OR (project.user_id = post.user_id AND "
+            . ($viewerUserId === null
+                ? project_is_public_sql('project')
+                : project_viewable_sql('project', ':viewer_access'))
+            . '))))',
+    ];
+    if ($viewerUserId !== null) {
+        $countParams['viewer_access'] = $viewerUserId;
+        $countParams['viewer_update_owner'] = $viewerUserId;
+    }
 
     if ($feedType === 'buildmates') {
         if ($viewerUserId === null) {
@@ -106,7 +121,6 @@ function community_fetch_feed(PDO $pdo, int $limit = 20, int $offset = 0, ?int $
             $countParams['viewer_buildmates_author'] = $viewerUserId;
             $countParams['viewer_requester'] = $viewerUserId;
             $countParams['viewer_addressee'] = $viewerUserId;
-            $countParams['viewer_project_owner_count'] = $viewerUserId;
             $conditions[] = '(
                 post.user_id = :viewer_buildmates_author
                 OR EXISTS (
@@ -119,20 +133,14 @@ function community_fetch_feed(PDO $pdo, int $limit = 20, int $offset = 0, ?int $
                       )
                 )
             )';
-            $conditions[] = '(
-                post.project_id IS NULL
-                OR project.is_public = 1
-                OR post.user_id = :viewer_project_owner_count
-            )';
         }
-    } else {
-        $conditions[] = '(post.project_id IS NULL OR project.is_public = 1)';
     }
 
     $where = implode(' AND ', $conditions);
     $countStatement = $pdo->prepare(
         'SELECT COUNT(*)
          FROM community_posts AS post
+         INNER JOIN users AS user ON user.id = post.user_id
          LEFT JOIN projects AS project ON project.id = post.project_id
          WHERE ' . $where
     );
@@ -141,64 +149,21 @@ function community_fetch_feed(PDO $pdo, int $limit = 20, int $offset = 0, ?int $
 
     $feedParams = $countParams;
     $likeColumn = ', 0 AS viewer_liked';
-    $projectIdColumn = ', CASE
-        WHEN post.project_id IS NULL THEN NULL
-        WHEN project.is_public = 1 THEN post.project_id
-        ELSE NULL
-    END AS project_id';
-    $projectMetadataColumns = ',
-        CASE WHEN post.project_id IS NULL OR project.is_public = 1 THEN project.title ELSE NULL END AS project_title,
-        CASE WHEN post.project_id IS NULL OR project.is_public = 1 THEN project.description ELSE NULL END AS project_description,
-        CASE WHEN post.project_id IS NULL OR project.is_public = 1 THEN project.technologies ELSE NULL END AS project_technologies,
-        CASE
-            WHEN post.project_id IS NULL OR project.is_public != 1 THEN NULL
-            ELSE (SELECT image.image_path FROM project_images AS image
-                  WHERE image.project_id = project.id ORDER BY image.id ASC LIMIT 1)
-        END AS project_cover';
-
     if ($viewerUserId !== null) {
         $feedParams['viewer_like'] = $viewerUserId;
-        $feedParams['viewer_project_id'] = $viewerUserId;
-        $feedParams['viewer_project_title'] = $viewerUserId;
-        $feedParams['viewer_project_description'] = $viewerUserId;
-        $feedParams['viewer_project_technologies'] = $viewerUserId;
-        $feedParams['viewer_project_cover'] = $viewerUserId;
         $likeColumn = ', (SELECT COUNT(*) FROM post_likes AS vl
                          WHERE vl.post_id = post.id AND vl.user_id = :viewer_like) AS viewer_liked';
-        $projectIdColumn = ', CASE
-            WHEN post.project_id IS NULL THEN NULL
-            WHEN project.is_public = 1 THEN post.project_id
-            WHEN post.user_id = :viewer_project_id THEN post.project_id
-            ELSE NULL
-        END AS project_id';
-        $projectMetadataColumns = ',
-            CASE
-                WHEN post.project_id IS NULL THEN NULL
-                WHEN project.is_public = 1 THEN project.title
-                WHEN post.user_id = :viewer_project_title THEN project.title
-                ELSE NULL
-            END AS project_title,
-            CASE
-                WHEN post.project_id IS NULL THEN NULL
-                WHEN project.is_public = 1 THEN project.description
-                WHEN post.user_id = :viewer_project_description THEN project.description
-                ELSE NULL
-            END AS project_description,
-            CASE
-                WHEN post.project_id IS NULL THEN NULL
-                WHEN project.is_public = 1 THEN project.technologies
-                WHEN post.user_id = :viewer_project_technologies THEN project.technologies
-                ELSE NULL
-            END AS project_technologies,
-            CASE
-                WHEN post.project_id IS NULL THEN NULL
-                WHEN project.is_public = 1 THEN (SELECT image.image_path FROM project_images AS image
-                    WHERE image.project_id = project.id ORDER BY image.id ASC LIMIT 1)
-                WHEN post.user_id = :viewer_project_cover THEN (SELECT image.image_path FROM project_images AS image
-                    WHERE image.project_id = project.id ORDER BY image.id ASC LIMIT 1)
-                ELSE NULL
-            END AS project_cover';
     }
+    $projectVisible = $viewerUserId === null
+        ? project_is_public_sql('project')
+        : project_viewable_sql('project', ':viewer_access');
+    $metadataVisible = '(' . project_is_public_sql('project') . ' OR (' . project_is_private_sql('project') . ' AND project.user_id = post.user_id))';
+    $projectIdColumn = ", CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN post.project_id ELSE NULL END AS project_id";
+    $projectMetadataColumns = ",
+        CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN project.title ELSE NULL END AS project_title,
+        CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN project.description ELSE NULL END AS project_description,
+        CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN project.technologies ELSE NULL END AS project_technologies,
+        CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN (SELECT image.image_path FROM project_images AS image WHERE image.project_id = project.id ORDER BY image.id ASC LIMIT 1) ELSE NULL END AS project_cover";
 
     $sql = 'SELECT
                 post.id,
@@ -241,57 +206,44 @@ function community_fetch_user_posts(PDO $pdo, int $userId, int $limit = 20, int 
         ? ', (SELECT COUNT(*) FROM post_likes AS vl WHERE vl.post_id = post.id AND vl.user_id = :viewer_id) AS viewer_liked'
         : ', 0 AS viewer_liked';
     $params = ['profile_user_id' => $userId];
+    $viewerIsOwner = $viewerUserId === $userId;
     if ($viewerUserId !== null) {
         $params['viewer_id'] = $viewerUserId;
     }
-
-    $visibilityCondition = $viewerUserId === $userId
-        ? '1 = 1'
-        : '(post.project_id IS NULL OR project.is_public = 1)';
+    if ($viewerUserId !== null && !$viewerIsOwner) {
+        $params['viewer_access'] = $viewerUserId;
+    }
+    $buildVisibility = $viewerUserId === null
+        ? project_is_public_sql('project')
+        : project_viewable_sql('project', ':viewer_access');
+    $updateVisibility = $viewerIsOwner
+        ? '(post.project_id IS NULL OR (project.user_id = post.user_id AND ('
+            . project_is_public_sql('project') . ' OR ' . project_is_private_sql('project') . ')))'
+        : 'post.project_id IS NULL';
+    $visibilityCondition = "((post.post_type IN ('update', 'learning') AND {$updateVisibility}) OR (post.post_type IN ('milestone', 'release') AND (post.project_id IS NULL OR (project.user_id = post.user_id AND "
+        . ($viewerIsOwner
+            ? '(' . project_is_public_sql('project') . ' OR (' . project_is_private_sql('project') . ' AND project.user_id = post.user_id))'
+            : $buildVisibility)
+        . '))))';
 
     $countStatement = $pdo->prepare(
         'SELECT COUNT(*)
          FROM community_posts AS post
+         INNER JOIN users AS user ON user.id = post.user_id
          LEFT JOIN projects AS project ON project.id = post.project_id
          WHERE post.user_id = :uid AND ' . $visibilityCondition
     );
-    $countStatement->execute(['uid' => $userId]);
+    $countStatement->execute(['uid' => $userId] + ($viewerUserId !== null && !$viewerIsOwner
+        ? ['viewer_access' => $viewerUserId]
+        : []));
     $total = (int) $countStatement->fetchColumn();
 
-    $projectMetadataColumns = $viewerUserId === $userId
-        ? ', CASE WHEN post.project_id IS NULL THEN NULL ELSE post.project_id END AS project_id,
-           CASE WHEN post.project_id IS NULL THEN NULL ELSE project.title END AS project_title,
-           CASE WHEN post.project_id IS NULL THEN NULL ELSE project.description END AS project_description,
-           CASE WHEN post.project_id IS NULL THEN NULL ELSE project.technologies END AS project_technologies,
-           CASE WHEN post.project_id IS NULL THEN NULL ELSE (
-               SELECT image.image_path FROM project_images AS image
-               WHERE image.project_id = project.id ORDER BY image.id ASC LIMIT 1
-           ) END AS project_cover'
-        : ', CASE
-               WHEN post.project_id IS NULL THEN NULL
-               WHEN project.is_public = 1 THEN post.project_id
-               ELSE NULL
-           END AS project_id,
-           CASE
-               WHEN post.project_id IS NULL THEN NULL
-               WHEN project.is_public = 1 THEN project.title
-               ELSE NULL
-           END AS project_title,
-           CASE
-               WHEN post.project_id IS NULL THEN NULL
-               WHEN project.is_public = 1 THEN project.description
-               ELSE NULL
-           END AS project_description,
-           CASE
-               WHEN post.project_id IS NULL THEN NULL
-               WHEN project.is_public = 1 THEN project.technologies
-               ELSE NULL
-           END AS project_technologies,
-           CASE
-               WHEN post.project_id IS NULL OR project.is_public != 1 THEN NULL
-               ELSE (SELECT image.image_path FROM project_images AS image
-                     WHERE image.project_id = project.id ORDER BY image.id ASC LIMIT 1)
-           END AS project_cover';
+    $metadataVisible = '(' . project_is_public_sql('project') . ' OR (' . project_is_private_sql('project') . ' AND project.user_id = post.user_id))';
+    $projectMetadataColumns = ", CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN post.project_id ELSE NULL END AS project_id,
+           CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN project.title ELSE NULL END AS project_title,
+           CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN project.description ELSE NULL END AS project_description,
+           CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN project.technologies ELSE NULL END AS project_technologies,
+           CASE WHEN post.post_type IN ('milestone', 'release') AND {$metadataVisible} THEN (SELECT image.image_path FROM project_images AS image WHERE image.project_id = project.id ORDER BY image.id ASC LIMIT 1) ELSE NULL END AS project_cover";
 
     $sql = 'SELECT
                 post.id,
@@ -334,6 +286,42 @@ function community_fetch_user_posts(PDO $pdo, int $userId, int $limit = 20, int 
 
 function community_toggle_like(PDO $pdo, int $userId, int $postId): bool
 {
+    $postStatement = $pdo->prepare(
+        'SELECT post.user_id, post.post_type, post.project_id AS linked_project_id,
+                project.id AS project_id, project.user_id AS project_owner_id,
+                project.visibility, project.is_public
+         FROM community_posts AS post
+         LEFT JOIN projects AS project ON project.id = post.project_id
+         WHERE post.id = :post_id LIMIT 1'
+    );
+    $postStatement->execute(['post_id' => $postId]);
+    $post = $postStatement->fetch(PDO::FETCH_ASSOC);
+    if (!$post) {
+        throw new InvalidArgumentException('This post is unavailable.');
+    }
+    $hasLinkedBuild = $post['linked_project_id'] !== null;
+    $parentProjectExists = $post['project_id'] !== null;
+    $parentProject = [
+        'user_id' => $post['project_owner_id'],
+        'visibility' => $post['visibility'],
+        'is_public' => $post['is_public'],
+    ];
+
+    $authorized = match ($post['post_type']) {
+        'milestone', 'release' => !$hasLinkedBuild
+            || ($parentProjectExists && can_view_build_log($post, $parentProject, $userId, null)),
+        'update', 'learning' => !$hasLinkedBuild
+            || ($parentProjectExists
+                && (int) $post['user_id'] === $userId
+                && (int) $post['project_owner_id'] === (int) $post['user_id']
+                && can_view_project($parentProject, $userId)),
+        default => false,
+    };
+
+    if (!$authorized) {
+        throw new InvalidArgumentException('This post is unavailable.');
+    }
+
     $check = $pdo->prepare(
         'SELECT COUNT(*) FROM post_likes WHERE user_id = :uid AND post_id = :pid'
     );
@@ -543,7 +531,7 @@ function community_fetch_builders_to_discover(PDO $pdo, int $limit = 5, ?int $ex
                 user.display_name,
                 user.professional_role,
                 user.avatar_url,
-                (SELECT COUNT(*) FROM projects AS p WHERE p.user_id = user.id AND p.is_public = 1) AS build_count
+                (SELECT COUNT(*) FROM projects AS p WHERE p.user_id = user.id AND ' . project_is_public_sql('p') . ') AS build_count
             FROM users AS user
             ' . $excludeClause . '
             ORDER BY build_count DESC, user.id DESC

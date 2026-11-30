@@ -6,20 +6,22 @@ require_once __DIR__ . '/config/database.php';
 
 $pageTitle = 'Create account';
 $errorMessage = '';
+$fullName = '';
 $username = '';
 $email = '';
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-    $username = trim(request_string($_POST['username'] ?? null));
+    $fullName = trim(request_string($_POST['full_name'] ?? null));
     $email = strtolower(trim(request_string($_POST['email'] ?? null)));
     $password = request_string($_POST['password'] ?? null);
     $passwordConfirmation = request_string($_POST['password_confirmation'] ?? null);
+    $fullNameLength = preg_match_all('/./us', $fullName);
 
     if (!csrf_token_is_valid($_POST['_csrf'] ?? null)) {
         http_response_code(400);
         $errorMessage = 'Your session expired. Refresh the page and try again.';
-    } elseif (!preg_match('/\A[A-Za-z0-9_-]{3,50}\z/', $username)) {
-        $errorMessage = 'Brick ID must be 3–50 characters using letters, numbers, underscores, or hyphens.';
+    } elseif ($fullNameLength === false || $fullNameLength === 0 || $fullNameLength > 150) {
+        $errorMessage = 'Enter your full name using no more than 150 characters.';
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 100) {
         $errorMessage = 'Enter a valid email address no longer than 100 characters.';
     } elseif (strlen($password) < 12) {
@@ -34,33 +36,77 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             http_response_code(500);
             $errorMessage = 'Account creation is temporarily unavailable. Please try again later.';
         } else {
+            $maximumIdentifierAttempts = 10;
+            $identifierRetryExhausted = true;
+
             try {
-                $statement = $pdo->prepare(
-                    'INSERT INTO users (username, email, password_hash)
-                    VALUES (:username, :email, :password_hash)'
+                $insertStatement = $pdo->prepare(
+                    'INSERT INTO users (full_name, username, brick_id, email, password_hash)
+                    VALUES (:full_name, :username, :brick_id, :email, :password_hash)'
                 );
-                $statement->execute([
-                    'username' => $username,
-                    'email' => $email,
-                    'password_hash' => $passwordHash,
-                ]);
 
-                session_regenerate_id(true);
-                $_SESSION['user_id'] = (int) $pdo->lastInsertId();
-                $_SESSION['username'] = $username;
-                set_flash_message('success', 'Your account is ready. Create your first build.');
-                header('Location: /bricklab/projects.php', true, 303);
-                exit;
-            } catch (PDOException $exception) {
-                $sqlState = (string) ($exception->errorInfo[0] ?? $exception->getCode());
+                for ($attempt = 0; $attempt < $maximumIdentifierAttempts; $attempt++) {
+                    try {
+                        $username = 'builder_' . strtolower(bin2hex(random_bytes(6)));
+                        $brickId = 'BRK-' . strtoupper(bin2hex(random_bytes(6)));
+                    } catch (Throwable $exception) {
+                        error_log('BrickLab could not generate new account identifiers.');
+                        http_response_code(500);
+                        $errorMessage = 'Account creation is temporarily unavailable. Please try again later.';
+                        $identifierRetryExhausted = false;
+                        break;
+                    }
 
-                if ($sqlState === '23000') {
-                    $errorMessage = 'That Brick ID or email address is already in use.';
-                } else {
-                    error_log('BrickLab account creation failed: ' . $exception->getMessage());
-                    http_response_code(500);
-                    $errorMessage = 'Account creation is temporarily unavailable. Please try again later.';
+                    try {
+                        $insertStatement->execute([
+                            'full_name' => $fullName,
+                            'username' => $username,
+                            'brick_id' => $brickId,
+                            'email' => $email,
+                            'password_hash' => $passwordHash,
+                        ]);
+
+                        session_regenerate_id(true);
+                        $_SESSION['user_id'] = (int) $pdo->lastInsertId();
+                        $_SESSION['username'] = $username;
+                        set_flash_message('success', 'Your account is ready. Create your first build.');
+                        header('Location: /bricklab/projects.php', true, 303);
+                        exit;
+                    } catch (PDOException $exception) {
+                        $sqlState = (string) ($exception->errorInfo[0] ?? $exception->getCode());
+
+                        if ($sqlState === '23000') {
+                            $emailCheck = $pdo->prepare(
+                                'SELECT id FROM users WHERE email = :email LIMIT 1'
+                            );
+                            $emailCheck->execute(['email' => $email]);
+                            if ($emailCheck->fetchColumn() !== false) {
+                                $errorMessage = 'That email address is already in use.';
+                                $identifierRetryExhausted = false;
+                                break;
+                            }
+
+                            continue;
+                        }
+
+                        error_log('BrickLab account creation failed: ' . $exception->getMessage());
+                        http_response_code(500);
+                        $errorMessage = 'Account creation is temporarily unavailable. Please try again later.';
+                        $identifierRetryExhausted = false;
+                        break;
+                    }
                 }
+            } catch (PDOException $exception) {
+                error_log('BrickLab account creation failed: ' . $exception->getMessage());
+                http_response_code(500);
+                $errorMessage = 'Account creation is temporarily unavailable. Please try again later.';
+                $identifierRetryExhausted = false;
+            }
+
+            if ($identifierRetryExhausted) {
+                error_log('BrickLab account creation exhausted generated identifier retries.');
+                http_response_code(500);
+                $errorMessage = 'Account creation is temporarily unavailable. Please try again later.';
             }
         }
     }
@@ -83,16 +129,14 @@ require __DIR__ . '/includes/auth-header.php';
             <form class="auth-form" method="post" action="/bricklab/register.php">
                 <input type="hidden" name="_csrf" value="<?= escape_html(csrf_token()) ?>">
 
-                <label for="username">Brick ID</label>
+                <label for="full_name">Full Name</label>
                 <input
-                    id="username"
-                    name="username"
+                    id="full_name"
+                    name="full_name"
                     type="text"
-                    autocomplete="username"
-                    minlength="3"
-                    maxlength="50"
-                    pattern="[A-Za-z0-9_\x2D]{3,50}"
-                    value="<?= escape_html($username) ?>"
+                    autocomplete="name"
+                    maxlength="150"
+                    value="<?= escape_html($fullName) ?>"
                     required
                 >
 

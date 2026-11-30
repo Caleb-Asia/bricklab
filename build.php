@@ -3,6 +3,7 @@ require_once __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/config/database.php';
 require_once __DIR__ . '/includes/showcase.php';
 require_once __DIR__ . '/includes/community.php';
+require_once __DIR__ . '/includes/visibility.php';
 
 $buildId = positive_integer($_GET['id'] ?? null);
 $build = null;
@@ -18,18 +19,26 @@ if ($buildId === null) {
             'SELECT project.id, project.user_id, project.title, project.description,
                     project.category, project.technologies, project.status,
                     project.github_url, project.live_demo_url, project.created_at,
+                    project.visibility, project.is_public,
                     user.username, user.display_name, user.avatar_url,
                     (SELECT image.image_path FROM project_images AS image
                      WHERE image.project_id = project.id ORDER BY image.id ASC LIMIT 1) AS cover_image
              FROM projects AS project
              INNER JOIN users AS user ON user.id = project.user_id
-             WHERE project.id = :id AND project.is_public = 1
+             WHERE project.id = :id
              LIMIT 1'
         );
         $statement->execute(['id' => $buildId]);
         $build = $statement->fetch();
+        if ($build === false) {
+            $build = null;
+        }
 
-        if ($build !== false) {
+        if ($build !== null && !can_view_project($build, $userId)) {
+            $build = null;
+        }
+
+        if ($build !== null) {
             $logs = $pdo->prepare(
                 'SELECT post.id, post.user_id, post.body, post.post_type, post.project_id,
                         post.created_at, user.username, user.display_name, user.avatar_url,
@@ -46,6 +55,8 @@ if ($buildId === null) {
                  INNER JOIN users AS user ON user.id = post.user_id
                  LEFT JOIN projects AS project ON project.id = post.project_id
                  WHERE post.project_id = :build_id
+                   AND post.post_type IN (\'milestone\', \'release\')
+                   AND post.user_id = project.user_id
                  ORDER BY post.created_at DESC, post.id DESC'
             );
             $params = ['build_id' => $buildId];

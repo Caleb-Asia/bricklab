@@ -1,9 +1,11 @@
 <?php
 
 require_once __DIR__ . '/includes/auth.php';
+require_authentication();
 require_once __DIR__ . '/config/database.php';
 require_once __DIR__ . '/includes/showcase.php';
 
+$userId = current_user_id();
 $pageTitle = 'Build Wall';
 $publicActivePage = 'showcase';
 $loadShowcaseScript = true;
@@ -11,6 +13,7 @@ $loadExhibitionScene = true;
 $categories = showcase_category_options();
 $databaseError = '';
 $featuredProjects = [];
+$hasShowcasedBuilds = false;
 $projects = ['items' => [], 'total' => 0];
 $technologyOptions = [];
 $filters = [
@@ -33,7 +36,7 @@ if (!in_array($filters['sort'], ['newest', 'oldest', 'title'], true)) {
 }
 
 try {
-    $technologyOptions = showcase_fetch_technology_options($pdo);
+    $technologyOptions = showcase_fetch_technology_options($pdo, $userId);
     if ($filters['technology'] !== '') {
         $selectedTechnology = null;
         foreach ($technologyOptions as $technology) {
@@ -46,13 +49,15 @@ try {
     }
 
     $projectOffset = ($requestedPage - 1) * $pageSize;
-    $projects = showcase_fetch_projects($pdo, $filters, null, $pageSize, $projectOffset);
-    $featuredProjects = showcase_fetch_projects(
+    $projects = showcase_fetch_projects($pdo, $filters, $userId, $pageSize, $projectOffset);
+    $featuredResult = showcase_fetch_projects(
         $pdo,
         ['category' => 'all', 'technology' => '', 'search' => '', 'sort' => 'newest'],
-        null,
+        $userId,
         3
-    )['items'];
+    );
+    $featuredProjects = $featuredResult['items'];
+    $hasShowcasedBuilds = $featuredResult['total'] > 0;
 } catch (PDOException $exception) {
     error_log('BrickLab Showcase data could not be loaded: ' . $exception->getMessage());
     http_response_code(500);
@@ -66,7 +71,7 @@ if ($currentPage !== $requestedPage && $databaseError === '') {
         $projects = showcase_fetch_projects(
             $pdo,
             $filters,
-            null,
+            $userId,
             $pageSize,
             ($currentPage - 1) * $pageSize
         );
@@ -95,17 +100,17 @@ require __DIR__ . '/includes/public-header.php';
         <div class="showcase-exhibition-intro">
             <div class="showcase-hero-copy" data-exhibition-reveal>
                 <p class="public-eyebrow"><span></span> THE BUILD WALL</p>
-                <h1 id="showcase-title">Ideas don't stay <span>ideas.</span><br>They become <em>builds.</em></h1>
+                <h1 id="showcase-title">Your Builds. <span>Your story.</span></h1>
             </div>
             <div class="showcase-exhibition-support" data-exhibition-reveal>
                 <p class="showcase-hero-description">
-                    Build Wall is where Builders showcase what they've created, explore ideas, and discover inspiring work.
+                    Your Build Wall is your personal showcase. Choose the Public Builds you want others to see and share what you've been creating.
                 </p>
                 <div class="showcase-hero-actions">
-                    <a class="btn btn-primary" href="#projects">Explore Builds <span aria-hidden="true">↓</span></a>
+                    <a class="btn btn-primary" href="/bricklab/projects.php">Manage Builds</a>
                     <a class="btn btn-secondary" href="/bricklab/grid.php">Enter The Grid</a>
                 </div>
-                <p class="showcase-privacy-note">Every Build here was chosen for the Build Wall by its Builder.</p>
+                <p class="showcase-privacy-note">Only the Public Builds you've selected for your showcase appear here.</p>
             </div>
         </div>
 
@@ -214,8 +219,8 @@ require __DIR__ . '/includes/public-header.php';
         <div class="public-section-heading">
             <div>
                 <p class="public-eyebrow">THE BUILD WALL</p>
-                <h2 id="projects-title">Explore Builds</h2>
-                <p class="showcase-library-description">Search by Build or Builder, then narrow the collection by technology and category.</p>
+                <h2 id="projects-title">Your Build Wall</h2>
+                <p class="showcase-library-description">Your selected Public Builds, all in one place.</p>
             </div>
             <span class="public-result-count">
                 <?= $projects['total'] ?> <?= $projects['total'] === 1 ? 'Build' : 'Builds' ?>
@@ -224,13 +229,13 @@ require __DIR__ . '/includes/public-header.php';
 
         <form class="showcase-filters surface" method="get" action="/bricklab/showcase.php" data-showcase-filters>
             <label class="showcase-search-field">
-                <span>Search Builds</span>
+                <span>Search your Builds</span>
                 <input
                     type="search"
                     name="search"
                     maxlength="100"
                     value="<?= escape_html($filters['search']) ?>"
-                    placeholder="Search Builds or Builders"
+                    placeholder="Search your Builds"
                 >
             </label>
             <label>
@@ -292,15 +297,17 @@ require __DIR__ . '/includes/public-header.php';
                     <?php endif; ?>
                 </nav>
             <?php endif; ?>
-        <?php else: ?>
+        <?php elseif ($databaseError === '' && !$hasShowcasedBuilds): ?>
             <div class="public-empty-state surface">
                 <span class="public-empty-mark" aria-hidden="true"></span>
-                <h3><?= $queryValues === [] ? 'The showcase is just getting started' : 'No projects match those filters' ?></h3>
-                <p>
-                    <?= $queryValues === []
-                        ? 'When Builders showcase a Build, it will find a home here.'
-                        : 'Try a different search or clear some filters to discover more.' ?>
-                </p>
+                <h3>Your wall is empty</h3>
+                <p>You haven't added any Builds to your showcase yet.</p>
+                <a class="btn btn-primary" href="/bricklab/projects.php">Add a Build</a>
+            </div>
+        <?php elseif ($databaseError === ''): ?>
+            <div class="public-empty-state surface">
+                <h3>No projects match those filters</h3>
+                <p>Try a different search or clear some filters to discover more.</p>
                 <?php if ($queryValues !== []): ?>
                     <a class="btn btn-secondary" href="/bricklab/showcase.php">Clear filters</a>
                 <?php endif; ?>

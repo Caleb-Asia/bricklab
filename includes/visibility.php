@@ -4,9 +4,8 @@
  * Determine whether a viewer may access a project under the three-state model.
  *
  * Public projects are available to everyone. Private projects are available
- * only to their owner. Unlisted projects are intentionally denied here to
- * non-owners; they require separate direct-token authorization once token
- * routing exists. A NULL visibility value uses the legacy is_public fallback
+ * only to their owner. Unlisted projects are denied to everyone until
+ * token-based direct-link authorization exists. A NULL visibility value uses the legacy is_public fallback
  * so rows remain compatible before visibility backfill is complete.
  *
  * @param array $project Project row containing user_id and visibility, with
@@ -14,17 +13,53 @@
  */
 function can_view_project(array $project, ?int $viewerUserId): bool
 {
-    if ($viewerUserId !== null && isset($project['user_id'])
-        && (int) $project['user_id'] === $viewerUserId) {
+    $visibility = $project['visibility'] ?? null;
+    if ($visibility === 'unlisted') {
+        return false;
+    }
+    if ($visibility === 'public' || ($visibility === null && ($project['is_public'] ?? null) == 1)) {
         return true;
     }
 
-    if (($project['visibility'] ?? null) === 'public') {
-        return true;
+    $isPrivate = $visibility === 'private'
+        || ($visibility === null && ($project['is_public'] ?? null) != 1);
+
+    return $isPrivate
+        && $viewerUserId !== null
+        && isset($project['user_id'])
+        && (int) $project['user_id'] === $viewerUserId;
+}
+
+/** SQL predicate for private Builds, including legacy NULL rows. */
+function project_is_private_sql(string $projectAlias = 'project'): string
+{
+    if (!preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $projectAlias)) {
+        throw new InvalidArgumentException('Invalid SQL table alias.');
     }
 
-    return ($project['visibility'] ?? null) === null
-        && ($project['is_public'] ?? null) == 1;
+    return "({$projectAlias}.visibility = 'private' OR ({$projectAlias}.visibility IS NULL AND COALESCE({$projectAlias}.is_public, 0) != 1))";
+}
+
+/** SQL predicate for the public visibility state, including legacy NULL rows. */
+function project_is_public_sql(string $projectAlias = 'project'): string
+{
+    if (!preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $projectAlias)) {
+        throw new InvalidArgumentException('Invalid SQL table alias.');
+    }
+
+    return "({$projectAlias}.visibility = 'public' OR ({$projectAlias}.visibility IS NULL AND {$projectAlias}.is_public = 1))";
+}
+
+/** SQL predicate for public Builds or a Private Build owned by the bound viewer. */
+function project_viewable_sql(string $projectAlias = 'project', string $viewerParameter = ':viewer_id'): string
+{
+    if (!preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $projectAlias)
+        || !preg_match('/\A:[A-Za-z_][A-Za-z0-9_]*\z/', $viewerParameter)) {
+        throw new InvalidArgumentException('Invalid SQL visibility reference.');
+    }
+
+    return '(' . project_is_public_sql($projectAlias)
+        . ' OR (' . project_is_private_sql($projectAlias) . " AND {$projectAlias}.user_id = {$viewerParameter}))";
 }
 
 /**
@@ -45,5 +80,7 @@ function can_view_build_log(
     ?int $viewerUserId,
     ?string $providedToken
 ): bool {
-    return can_view_project($parentProject, $viewerUserId);
+    return isset($buildLog['user_id'], $parentProject['user_id'])
+        && (int) $buildLog['user_id'] === (int) $parentProject['user_id']
+        && can_view_project($parentProject, $viewerUserId);
 }

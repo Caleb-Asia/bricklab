@@ -19,7 +19,6 @@ $navigationItems = $isSignedIn
     : [
         'COMMUNITY' => [
             'grid' => ['The Grid', '/bricklab/grid.php', 'grid'],
-            'build-wall' => ['Build Wall', '/bricklab/showcase.php', 'showcase'],
         ],
     ];
 

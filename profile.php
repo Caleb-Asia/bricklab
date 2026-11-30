@@ -91,6 +91,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $userId !== null) {
                         echo json_encode(['liked' => $liked, 'count' => $newCount]);
                         exit;
                     }
+                } catch (InvalidArgumentException $exception) {
+                    if (isset($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
+                        http_response_code(404);
+                        header('Content-Type: application/json');
+                        echo json_encode(['error' => 'Post unavailable.']);
+                        exit;
+                    }
                 } catch (PDOException $exception) {
                     error_log('BrickLab like toggle failed: ' . $exception->getMessage());
                 }
@@ -149,8 +156,10 @@ if (!preg_match('/\A[A-Za-z0-9_-]{3,50}\z/', $username)) {
         try {
             $countStatement = $pdo->prepare(
                 'SELECT COUNT(*)
-                FROM projects
-                WHERE user_id = :user_id AND is_public = 1'
+                FROM projects AS project
+                WHERE project.user_id = :user_id
+                  AND project.is_showcased = 1
+                  AND ' . project_is_public_sql('project')
             );
             $countStatement->execute(['user_id' => (int) $profile['id']]);
             $profileBuildCount = (int) $countStatement->fetchColumn();
