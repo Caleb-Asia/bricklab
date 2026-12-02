@@ -4,6 +4,7 @@ require_once __DIR__ . '/includes/auth.php';
 require_authentication();
 require_once __DIR__ . '/config/database.php';
 require_once __DIR__ . '/includes/showcase.php';
+require_once __DIR__ . '/includes/community.php';
 
 $pageTitle = 'My Builds';
 $currentPage = 'projects';
@@ -17,6 +18,8 @@ $categoryOptions = showcase_category_options();
 $errors = [];
 $pageError = '';
 $databaseError = '';
+$displayNamePublishError = 'Add a Display Name in Profile Settings before showcasing a Build.';
+$planningShowcaseError = "This Build isn't ready for Showcase yet. Move your Build beyond the Planning phase before adding it to your public showcase.";
 $editId = null;
 $confirmDeleteId = null;
 $editProject = null;
@@ -29,7 +32,6 @@ $formValues = [
     'technologies' => '',
     'github_url' => '',
     'live_demo_url' => '',
-    'is_public' => '0',
     'is_showcased' => '0',
 ];
 
@@ -83,14 +85,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         http_response_code(400);
         $errors[] = 'Your session expired. Refresh the page and try again.';
     } elseif ($action === 'create' || $action === 'update') {
-        $submittedIsPublic = array_key_exists('is_public', $_POST)
-            ? $_POST['is_public']
-            : '0';
-        $isPublicValueValid = is_string($submittedIsPublic)
-            && in_array($submittedIsPublic, ['0', '1'], true);
-        if (!$isPublicValueValid) {
-            $errors[] = 'Choose a valid project visibility.';
-        }
         $submittedIsShowcased = array_key_exists('is_showcased', $_POST)
             ? $_POST['is_showcased']
             : '0';
@@ -108,10 +102,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             'technologies' => trim(request_string($_POST['technologies'] ?? null)),
             'github_url' => trim(request_string($_POST['github_url'] ?? null)),
             'live_demo_url' => trim(request_string($_POST['live_demo_url'] ?? null)),
-            'is_public' => $isPublicValueValid ? $submittedIsPublic : '0',
             'is_showcased' => $submittedIsShowcased,
         ];
-        $formVisibility = $formValues['is_public'] === '1' ? 'public' : 'private';
+        $formVisibility = $formValues['is_showcased'] === '1' ? 'public' : 'private';
 
         $titleLength = project_text_length($formValues['title']);
         $descriptionLength = project_text_length($formValues['description']);
@@ -152,6 +145,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         foreach (['github_url', 'live_demo_url'] as $urlField) {
             if (!showcase_url_is_valid($formValues[$urlField])) {
                 $errors[] = ucfirst(str_replace('_', ' ', $urlField)) . ' must be a valid HTTPS URL.';
+            }
+        }
+
+        if ($isShowcasedValueValid && $submittedIsShowcased === '1') {
+            if ($formValues['status'] === 'planning') {
+                $errors[] = $planningShowcaseError;
+            }
+            if ($formValues['description'] === '') {
+                $errors[] = 'Add a description before showcasing this Build.';
+            }
+            if ($formValues['github_url'] === '' || !showcase_github_url_is_valid($formValues['github_url'])) {
+                $errors[] = 'Add a valid GitHub repository URL before showcasing this Build.';
+            }
+            if (showcase_parse_tags($formValues['technologies']) === []) {
+                $errors[] = 'Specify at least one technology before showcasing this Build.';
             }
         }
 
@@ -212,6 +220,32 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $errors[] = 'That project could not be found.';
             } else {
                 $editId = $postedProjectId;
+            }
+        }
+
+        $existingProjectForUpdate = null;
+        if ($errors === []) {
+            try {
+                $needsDisplayName = false;
+                if ($action === 'create') {
+                    $needsDisplayName = $formValues['is_showcased'] === '1';
+                } else {
+                    $existingProjectForUpdate = fetch_owned_project($pdo, $postedProjectId, $userId);
+                    if ($existingProjectForUpdate === false) {
+                        http_response_code(404);
+                        $errors[] = 'That project could not be found.';
+                    } else {
+                        $needsDisplayName = $formValues['is_showcased'] === '1';
+                    }
+                }
+
+                if ($errors === [] && $needsDisplayName && !community_user_has_display_name($pdo, $userId)) {
+                    $errors[] = $displayNamePublishError;
+                }
+            } catch (PDOException $exception) {
+                error_log('BrickLab project publishing requirement check failed: ' . $exception->getMessage());
+                http_response_code(500);
+                $errors[] = 'Your build could not be saved right now. Please try again.';
             }
         }
 
@@ -302,7 +336,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         'live_demo_url' => $formValues['live_demo_url'] === ''
                             ? null
                             : $formValues['live_demo_url'],
-                        'is_public' => $formValues['is_public'],
+                        'is_public' => $formValues['is_showcased'],
                         'is_showcased' => $formValues['is_showcased'],
                         'visibility' => $formVisibility,
                     ]);
@@ -322,7 +356,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
                     set_flash_message('success', 'Your build has been created.');
                 } else {
-                    $existingProject = fetch_owned_project($pdo, $postedProjectId, $userId);
+                    $existingProject = $existingProjectForUpdate;
 
                     if ($existingProject === false) {
                         http_response_code(404);
@@ -357,7 +391,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             'live_demo_url' => $formValues['live_demo_url'] === ''
                                 ? null
                                 : $formValues['live_demo_url'],
-                            'is_public' => $formValues['is_public'],
+                            'is_public' => $formValues['is_showcased'],
                             'is_showcased' => $formValues['is_showcased'],
                             'visibility' => $formVisibility,
                             'id' => $postedProjectId,
@@ -517,10 +551,11 @@ if ($editId !== null) {
                     'technologies' => (string) ($editProject['technologies'] ?? ''),
                     'github_url' => (string) ($editProject['github_url'] ?? ''),
                     'live_demo_url' => (string) ($editProject['live_demo_url'] ?? ''),
-                    'is_public' => ($editProject['visibility'] ?? null) !== null
-                        ? ($editProject['visibility'] === 'public' ? '1' : '0')
-                        : ((int) ($editProject['is_public'] ?? 0) === 1 ? '1' : '0'),
-                    'is_showcased' => (int) ($editProject['is_showcased'] ?? 0) === 1 ? '1' : '0',
+                    'is_showcased' => (int) ($editProject['is_showcased'] ?? 0) === 1
+                        && (($editProject['visibility'] ?? null) === 'public'
+                            || (($editProject['visibility'] ?? null) === null && (int) ($editProject['is_public'] ?? 0) === 1))
+                        ? '1'
+                        : '0',
                 ];
             }
         }
@@ -555,6 +590,7 @@ try {
             project.description,
             project.status,
             project.is_public,
+            project.is_showcased,
             project.created_at,
             (
                 SELECT img.image_path
@@ -573,6 +609,77 @@ try {
     error_log('BrickLab project list failed: ' . $exception->getMessage());
     http_response_code(500);
     $databaseError = 'Your builds could not be loaded right now. Please try again later.';
+}
+
+$invalidShowcaseBuilds = [];
+$currentUserHasDisplayName = true;
+try {
+    $currentUserHasDisplayName = community_user_has_display_name($pdo, $userId);
+    $warningStatement = $pdo->prepare(
+        "SELECT project.id, project.title, project.status, project.description,
+                project.github_url, project.technologies, project.visibility, project.is_public
+         FROM projects AS project
+         WHERE project.user_id = :user_id
+           AND project.is_showcased = 1"
+    );
+    $warningStatement->execute(['user_id' => $userId]);
+    foreach ($warningStatement->fetchAll() as $showcaseBuild) {
+        $missing = [];
+        if (($showcaseBuild['visibility'] ?? null) !== 'public'
+            && !(($showcaseBuild['visibility'] ?? null) === null && (int) ($showcaseBuild['is_public'] ?? 0) === 1)) {
+            continue;
+        }
+        if (trim((string) ($showcaseBuild['status'] ?? '')) === 'planning') {
+            $missing[] = 'move beyond Planning';
+        }
+        if (trim((string) ($showcaseBuild['description'] ?? '')) === '') {
+            $missing[] = 'add a description';
+        }
+        if (!showcase_github_url_is_valid(trim((string) ($showcaseBuild['github_url'] ?? '')))) {
+            $missing[] = 'add a valid GitHub repository URL';
+        }
+        if (showcase_parse_tags((string) ($showcaseBuild['technologies'] ?? '')) === []) {
+            $missing[] = 'specify at least one technology';
+        }
+        if ($missing !== []) {
+            $invalidShowcaseBuilds[] = [
+                'id' => (int) $showcaseBuild['id'],
+                'title' => (string) $showcaseBuild['title'],
+                'missing' => $missing,
+            ];
+        }
+    }
+    if (!$currentUserHasDisplayName) {
+        foreach ($projects as $ownedProject) {
+            $isShown = (int) ($ownedProject['is_showcased'] ?? 0) === 1
+                && (int) ($ownedProject['is_public'] ?? 0) === 1;
+            if (!$isShown) {
+                continue;
+            }
+            $alreadyWarned = false;
+            foreach ($invalidShowcaseBuilds as $invalidBuild) {
+                if ($invalidBuild['id'] === (int) $ownedProject['id']) {
+                    $alreadyWarned = true;
+                    break;
+                }
+            }
+            if (!$alreadyWarned) {
+                $invalidShowcaseBuilds[] = [
+                    'id' => (int) $ownedProject['id'],
+                    'title' => (string) $ownedProject['title'],
+                    'missing' => [],
+                ];
+            }
+        }
+    }
+    if (!$currentUserHasDisplayName) {
+        foreach ($invalidShowcaseBuilds as &$invalidBuild) {
+            array_unshift($invalidBuild['missing'], 'add a Display Name in Profile Settings');
+        }
+        unset($invalidBuild);
+    }
+} catch (PDOException $exception) {
+    error_log('BrickLab Showcase eligibility warnings could not be loaded: ' . $exception->getMessage());
 }
 
 $flashMessage = consume_flash_message();
@@ -609,12 +716,29 @@ require __DIR__ . '/includes/header.php';
                 </p>
             <?php endif; ?>
 
+            <?php foreach ($invalidShowcaseBuilds as $invalidBuild): ?>
+                <div class="form-notice form-notice-error" role="status">
+                    <p><strong><?= escape_html($invalidBuild['title']) ?></strong> is currently on your Build Wall but needs updates: <?= escape_html(implode(', ', $invalidBuild['missing'])) ?>.</p>
+                    <?php if (in_array('add a Display Name in Profile Settings', $invalidBuild['missing'], true)): ?>
+                        <a href="/bricklab/profile-settings.php">Open Profile Settings</a>
+                    <?php endif; ?>
+                    <a href="/bricklab/projects.php?edit=<?= (int) $invalidBuild['id'] ?>">Edit this Build</a>
+                </div>
+            <?php endforeach; ?>
+
             <?php if ($errors !== []): ?>
                 <div class="form-notice form-notice-error" role="alert">
                     <p>Please review the following:</p>
                     <ul>
                         <?php foreach ($errors as $error): ?>
-                            <li><?= escape_html($error) ?></li>
+                            <li>
+                                <?php if ($error === $displayNamePublishError): ?>
+                                    <?= escape_html($error) ?> Add one in
+                                    <a href="/bricklab/profile-settings.php">Profile Settings</a>.
+                                <?php else: ?>
+                                    <?= escape_html($error) ?>
+                                <?php endif; ?>
+                            </li>
                         <?php endforeach; ?>
                     </ul>
                 </div>
@@ -746,7 +870,7 @@ require __DIR__ . '/includes/header.php';
                                 value="<?= escape_html($formValues['technologies']) ?>"
                             >
 
-                            <label for="project-github-url">GitHub repository URL <span>(optional)</span></label>
+                            <label for="project-github-url">GitHub repository URL</label>
                             <input
                                 id="project-github-url"
                                 name="github_url"
@@ -766,19 +890,6 @@ require __DIR__ . '/includes/header.php';
                                 value="<?= escape_html($formValues['live_demo_url']) ?>"
                             >
 
-                            <label class="project-public-toggle" for="project-is-public">
-                                <input
-                                    id="project-is-public"
-                                    name="is_public"
-                                    type="checkbox"
-                                    value="1"
-                                    <?= $formValues['is_public'] === '1' ? 'checked' : '' ?>
-                                >
-                                <span>
-                                    <strong>Publish in Showcase</strong>
-                                    <small>Anyone can view this build and its public project details.</small>
-                                </span>
-                            </label>
                             <label class="project-public-toggle" for="project-is-showcased">
                                 <input
                                     id="project-is-showcased"
@@ -788,8 +899,8 @@ require __DIR__ . '/includes/header.php';
                                     <?= $formValues['is_showcased'] === '1' ? 'checked' : '' ?>
                                 >
                                 <span>
-                                    <strong>Add to my Build Wall</strong>
-                                    <small>Show this Build on your personal Build Wall when it is Public.</small>
+                                    <strong>Showcase this Build</strong>
+                                    <small>Make this Build public and add it to your Build Wall. Leave unchecked to keep it private.</small>
                                 </span>
                             </label>
                         </div>
@@ -867,7 +978,7 @@ require __DIR__ . '/includes/header.php';
                                         <span class="project-status status-<?= escape_html($statusClass) ?>">
                                             <?= escape_html($statusLabel) ?>
                                         </span>
-                                        <?php if ((int) $project['is_public'] === 1): ?>
+                                        <?php if ((int) $project['is_public'] === 1 && (int) ($project['is_showcased'] ?? 0) === 1 && $currentUserHasDisplayName): ?>
                                             <span class="project-public-badge">In Showcase</span>
                                         <?php endif; ?>
                                         <span class="project-created">

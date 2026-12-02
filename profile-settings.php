@@ -282,6 +282,7 @@ require __DIR__ . '/includes/header.php';
             <section class="profile-settings-panel surface" aria-labelledby="profile-settings-title">
                 <h2 id="profile-settings-title">Public profile</h2>
                 <p>This information is visible to anyone who can view your published projects.</p>
+                <p>A Display Name is required before making a Build public, adding one to your Build Wall, or publishing to the community. A profile picture and other profile details are optional.</p>
                 <form class="profile-settings-form" method="post" action="/bricklab/profile-settings.php" enctype="multipart/form-data">
                     <input type="hidden" name="_csrf" value="<?= escape_html(csrf_token()) ?>">
                     <label>

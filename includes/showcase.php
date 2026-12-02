@@ -66,6 +66,56 @@ function showcase_url_is_valid(string $value): bool
         && filter_var($parts['host'], FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false;
 }
 
+function showcase_github_url_is_valid(string $value): bool
+{
+    if (!showcase_url_is_valid($value)) {
+        return false;
+    }
+
+    $host = strtolower((string) parse_url($value, PHP_URL_HOST));
+    $path = trim((string) parse_url($value, PHP_URL_PATH), '/');
+
+    return $host === 'github.com'
+        && preg_match('/\A[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?\z/', $path) === 1;
+}
+
+function showcase_project_meets_requirements(array $project, string $displayName): bool
+{
+    return trim($displayName) !== ''
+        && trim((string) ($project['description'] ?? '')) !== ''
+        && ($project['status'] ?? null) !== 'planning'
+        && showcase_github_url_is_valid(trim((string) ($project['github_url'] ?? '')))
+        && showcase_parse_tags((string) ($project['technologies'] ?? '')) !== [];
+}
+
+function showcase_fetch_eligible_project_options(PDO $pdo, int $userId): array
+{
+    $statement = $pdo->prepare(
+        'SELECT project.id, project.title, project.description, project.status,
+                project.github_url, project.technologies, user.display_name
+         FROM projects AS project
+         INNER JOIN users AS user ON user.id = project.user_id
+         WHERE project.user_id = :user_id
+           AND project.is_showcased = 1
+           AND ' . project_is_public_sql('project') . '
+           AND TRIM(COALESCE(user.display_name, \'\')) != \'\'
+           AND TRIM(COALESCE(project.description, \'\')) != \'\'
+           AND project.status != \'planning\'
+           AND TRIM(COALESCE(project.github_url, \'\')) != \'\'
+           AND TRIM(COALESCE(project.technologies, \'\')) != \'\'
+         ORDER BY project.title ASC'
+    );
+    $statement->execute(['user_id' => $userId]);
+
+    return array_values(array_filter(
+        $statement->fetchAll(),
+        static fn (array $project): bool => showcase_project_meets_requirements(
+            $project,
+            (string) ($project['display_name'] ?? '')
+        )
+    ));
+}
+
 function showcase_safe_image_source(?string $value): ?string
 {
     if ($value === null || $value === '' || strlen($value) > 2048) {
@@ -96,6 +146,11 @@ function showcase_fetch_projects(
     $conditions = [
         'project.is_showcased = 1',
         project_is_public_sql('project'),
+        'TRIM(COALESCE(user.display_name, \'\')) != \'\'',
+        'TRIM(COALESCE(project.description, \'\')) != \'\'',
+        'project.status != \'planning\'',
+        'project.github_url IS NOT NULL',
+        'TRIM(COALESCE(project.technologies, \'\')) != \'\'',
     ];
     $parameters = [];
 
@@ -180,9 +235,15 @@ function showcase_fetch_projects(
     $statement->bindValue(':result_offset', $offset, PDO::PARAM_INT);
     $statement->execute();
 
+    $eligibleProjects = array_values(array_filter(
+        $statement->fetchAll(),
+        static fn (array $project): bool => showcase_github_url_is_valid((string) ($project['github_url'] ?? ''))
+            && showcase_parse_tags((string) ($project['technologies'] ?? '')) !== []
+    ));
+
     return [
         'total' => $total,
-        'items' => $statement->fetchAll(),
+        'items' => $eligibleProjects,
     ];
 }
 
@@ -191,6 +252,11 @@ function showcase_fetch_technology_options(PDO $pdo, ?int $userId = null): array
     $conditions = [
         'project.is_showcased = 1',
         project_is_public_sql('project'),
+        'TRIM(COALESCE(user.display_name, \'\')) != \'\'',
+        'TRIM(COALESCE(project.description, \'\')) != \'\'',
+        'project.status != \'planning\'',
+        'project.github_url IS NOT NULL',
+        'TRIM(COALESCE(project.technologies, \'\')) != \'\'',
     ];
     $parameters = [];
     if ($userId !== null) {
@@ -201,6 +267,7 @@ function showcase_fetch_technology_options(PDO $pdo, ?int $userId = null): array
     $statement = $pdo->prepare(
         'SELECT DISTINCT project.technologies
         FROM projects AS project
+        INNER JOIN users AS user ON user.id = project.user_id
         WHERE ' . implode(' AND ', $conditions) . ' AND project.technologies IS NOT NULL'
     );
     $statement->execute($parameters);
@@ -224,7 +291,7 @@ function showcase_fetch_developers(PDO $pdo, int $limit = 12, int $offset = 0): 
         WHERE EXISTS (
             SELECT 1
             FROM projects AS public_project
-            WHERE public_project.user_id = user.id AND ' . project_is_public_sql('public_project') . '
+            WHERE public_project.user_id = user.id AND public_project.is_showcased = 1 AND ' . project_is_public_sql('public_project') . '
         )'
     );
     $total = (int) $countStatement->fetchColumn();
@@ -239,7 +306,7 @@ function showcase_fetch_developers(PDO $pdo, int $limit = 12, int $offset = 0): 
             COUNT(project.id) AS public_project_count
         FROM users AS user
         INNER JOIN projects AS project
-            ON project.user_id = user.id AND ' . project_is_public_sql('project') . '
+            ON project.user_id = user.id AND project.is_showcased = 1 AND ' . project_is_public_sql('project') . '
         GROUP BY user.id
         ORDER BY public_project_count DESC, user.username ASC
         LIMIT :result_limit OFFSET :result_offset'

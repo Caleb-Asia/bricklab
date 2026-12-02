@@ -14,14 +14,19 @@
 function can_view_project(array $project, ?int $viewerUserId): bool
 {
     $visibility = $project['visibility'] ?? null;
+    $isShowcased = ($project['is_showcased'] ?? null) == 1;
     if ($visibility === 'unlisted') {
         return false;
     }
-    if ($visibility === 'public' || ($visibility === null && ($project['is_public'] ?? null) == 1)) {
+    if (
+        $isShowcased
+        && ($visibility === 'public' || ($visibility === null && ($project['is_public'] ?? null) == 1))
+    ) {
         return true;
     }
 
-    $isPrivate = $visibility === 'private'
+    $isPrivate = !$isShowcased || $visibility === 'private'
+        || ($visibility === 'public' && ($project['is_public'] ?? null) != 1)
         || ($visibility === null && ($project['is_public'] ?? null) != 1);
 
     return $isPrivate
@@ -37,7 +42,7 @@ function project_is_private_sql(string $projectAlias = 'project'): string
         throw new InvalidArgumentException('Invalid SQL table alias.');
     }
 
-    return "({$projectAlias}.visibility = 'private' OR ({$projectAlias}.visibility IS NULL AND COALESCE({$projectAlias}.is_public, 0) != 1))";
+    return "({$projectAlias}.is_showcased != 1 OR {$projectAlias}.visibility = 'private' OR ({$projectAlias}.visibility = 'public' AND COALESCE({$projectAlias}.is_public, 0) != 1) OR ({$projectAlias}.visibility IS NULL AND COALESCE({$projectAlias}.is_public, 0) != 1))";
 }
 
 /** SQL predicate for the public visibility state, including legacy NULL rows. */
@@ -47,7 +52,7 @@ function project_is_public_sql(string $projectAlias = 'project'): string
         throw new InvalidArgumentException('Invalid SQL table alias.');
     }
 
-    return "({$projectAlias}.visibility = 'public' OR ({$projectAlias}.visibility IS NULL AND {$projectAlias}.is_public = 1))";
+    return "({$projectAlias}.is_showcased = 1 AND ({$projectAlias}.visibility = 'public' OR ({$projectAlias}.visibility IS NULL AND {$projectAlias}.is_public = 1)))";
 }
 
 /** SQL predicate for public Builds or a Private Build owned by the bound viewer. */

@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/visibility.php';
+require_once __DIR__ . '/showcase.php';
 
 /**
  * BrickLab Brand Vocabulary V1.0 Data Helpers
@@ -33,17 +34,44 @@ function community_format_brick_id(string $username): string
     return '@' . ltrim(trim($username), '@');
 }
 
+function community_user_has_display_name(PDO $pdo, int $userId): bool
+{
+    $statement = $pdo->prepare(
+        'SELECT display_name FROM users WHERE id = :user_id LIMIT 1'
+    );
+    $statement->execute(['user_id' => $userId]);
+    $displayName = $statement->fetchColumn();
+
+    return is_string($displayName) && trim($displayName) !== '';
+}
+
 // ——————————————
 // Build Logs (Posts)
 // ——————————————
 
 function community_create_post(PDO $pdo, int $userId, string $body, string $postType, ?int $projectId): int
 {
+    if (!community_user_has_display_name($pdo, $userId)) {
+        throw new InvalidArgumentException('A Display Name is required before you can publish to the community.');
+    }
+
     if ($projectId !== null) {
-        $project = $pdo->prepare('SELECT id FROM projects WHERE id = :id AND user_id = :uid LIMIT 1');
+        $project = $pdo->prepare(
+            'SELECT project.id, project.description, project.status, project.github_url,
+                    project.technologies, project.visibility, project.is_public,
+                    project.is_showcased, user.display_name
+             FROM projects AS project
+             INNER JOIN users AS user ON user.id = project.user_id
+             WHERE project.id = :id AND project.user_id = :uid
+             LIMIT 1'
+        );
         $project->execute(['id' => $projectId, 'uid' => $userId]);
-        if (!$project->fetch()) {
+        $projectRow = $project->fetch();
+        if ($projectRow === false) {
             throw new InvalidArgumentException('The linked Build is not owned by this Builder.');
+        }
+        if (!can_view_project($projectRow, null) || !showcase_project_meets_requirements($projectRow, (string) $projectRow['display_name'])) {
+            throw new InvalidArgumentException('Choose a Public Build in Showcase that meets all Showcase requirements before publishing a Build Log.');
         }
     }
 

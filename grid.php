@@ -177,11 +177,7 @@ try {
     $posts = community_fetch_feed($pdo, $pageSize, ($requestedPage - 1) * $pageSize, $userId, $feedType);
 
     if ($userId !== null) {
-        $buildStmt = $pdo->prepare(
-            'SELECT id, title FROM projects WHERE user_id = :uid ORDER BY title ASC'
-        );
-        $buildStmt->execute(['uid' => $userId]);
-        $userBuilds = $buildStmt->fetchAll();
+        $userBuilds = showcase_fetch_eligible_project_options($pdo, $userId);
     }
 
     if ($searchQuery !== '') {
@@ -300,14 +296,14 @@ require __DIR__ . '/includes/public-header.php';
                             <fieldset class="community-post-type-selector">
                                 <legend>Choose an update type</legend>
                                 <label class="community-post-type-option is-selected">
-                                    <input type="radio" name="post_type" value="milestone" checked>
+                                    <input type="radio" name="post_type" value="milestone" <?= $userBuilds !== [] ? 'checked' : 'disabled' ?>>
                                     <span class="community-post-type-copy">
                                         <strong>Build Log</strong>
                                         <span>Share progress on one of your Builds.</span>
                                     </span>
                                 </label>
                                 <label class="community-post-type-option">
-                                    <input type="radio" name="post_type" value="update">
+                                    <input type="radio" name="post_type" value="update" <?= $userBuilds === [] ? 'checked' : '' ?>>
                                     <span class="community-post-type-copy">
                                         <strong>Builder Update</strong>
                                         <span>Share something with The Grid.</span>
@@ -333,12 +329,13 @@ require __DIR__ . '/includes/public-header.php';
                                             <option value="<?= (int) $build['id'] ?>"><?= escape_html((string) $build['title']) ?></option>
                                         <?php endforeach; ?>
                                     </select>
-                                <?php else: ?>
-                                    <p class="community-project-selector-empty">
-                                        Choose an existing Build or <a href="/bricklab/projects.php">start a Build</a> first.
-                                    </p>
                                 <?php endif; ?>
                             </div>
+                            <?php if ($userBuilds === []): ?>
+                                <p class="community-project-selector-empty">
+                                    You don't have any Builds in Showcase yet. Showcase a Build from your <a href="/bricklab/projects.php">Workshop</a> before publishing a Build Log.
+                                </p>
+                            <?php endif; ?>
 
                             <button class="btn btn-primary" type="submit">Publish update</button>
                         </form>
@@ -346,7 +343,14 @@ require __DIR__ . '/includes/public-header.php';
                 <?php endif; ?>
 
                 <?php if ($flash !== null): ?>
-                    <p class="form-notice form-notice-<?= escape_html($flash['type']) ?>" role="status"><?= escape_html($flash['message']) ?></p>
+                    <p class="form-notice form-notice-<?= escape_html($flash['type']) ?>" role="status">
+                        <?php if ($flash['message'] === 'A Display Name is required before you can publish to the community.'): ?>
+                            A Display Name is required before you can publish to the community.
+                            Add one in <a href="/bricklab/profile-settings.php">Profile Settings</a>.
+                        <?php else: ?>
+                            <?= escape_html($flash['message']) ?>
+                        <?php endif; ?>
+                    </p>
                 <?php endif; ?>
 
                 <?php if ($databaseError !== ''): ?>
